@@ -1,8 +1,10 @@
 import Image from 'next/image';
+import { GithubLogoIcon } from '@phosphor-icons/react/dist/ssr';
+import { REPOSITORY_URL } from '@/lib/vision';
 
 export function AppHeader() {
   return (
-    <header className="fixed top-[env(safe-area-inset-top)] left-0 z-50 flex items-center justify-between px-2 py-1.5 sm:px-6 md:top-0 md:w-full md:p-6">
+    <header className="fixed top-[env(safe-area-inset-top)] left-0 z-50 flex h-10 w-full items-center justify-between px-2 sm:px-6 md:top-0 md:h-20">
       <div className="flex items-center gap-2">
         <a
           target="_blank"
@@ -34,17 +36,33 @@ export function AppHeader() {
           />
         </a>
       </div>
-      <span className="text-foreground hidden font-mono text-xs font-bold tracking-wider uppercase md:inline">
-        Built with{' '}
+      <div className="flex items-center gap-3">
+        <span className="text-foreground hidden font-mono text-xs font-bold tracking-wider uppercase md:inline">
+          Built with{' '}
+          <a
+            target="_blank"
+            rel="noopener noreferrer"
+            href="https://docs.livekit.io/agents"
+            className="underline underline-offset-4"
+          >
+            LiveKit Agents
+          </a>
+        </span>
         <a
+          href={REPOSITORY_URL}
           target="_blank"
           rel="noopener noreferrer"
-          href="https://docs.livekit.io/agents"
-          className="underline underline-offset-4"
+          aria-label="View source on GitHub"
+          title="View source on GitHub"
+          className="hover:bg-accent focus-visible:ring-ring inline-flex size-10 items-center justify-center rounded-full transition-colors focus-visible:ring-2 focus-visible:outline-none"
         >
-          LiveKit Agents
+          <GithubLogoIcon
+            aria-hidden
+            weight="fill"
+            className="bg-foreground text-background size-7 rounded-full p-0.5"
+          />
         </a>
-      </span>
+      </div>
     </header>
   );
 }

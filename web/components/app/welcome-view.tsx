@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { LoaderCircle, ScanEye } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { REPOSITORY_URL } from '@/lib/vision';
 import { PUBLIC_TURN_SECONDS } from './vision/turn';
 
 interface WelcomeViewProps {
@@ -76,7 +77,7 @@ export const WelcomeView = ({
           <a
             target="_blank"
             rel="noopener noreferrer"
-            href="https://github.com/livekit-examples/realtime-vision-agent#readme"
+            href={`${REPOSITORY_URL}#readme`}
             className="underline"
           >
             video agent
