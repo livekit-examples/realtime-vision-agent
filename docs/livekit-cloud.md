@@ -6,7 +6,7 @@ Deploy the Python worker from `agent/`, then run the Next.js app from `web/` on 
 
 Use a project where you can deploy agents and manage secrets. Obtain the **WebSocket URL**, **API key**, and **API secret** from [LiveKit Cloud](https://cloud.livekit.io/). You will use these in the Next.js server. The deployed worker receives its own LiveKit credentials from Cloud.
 
-Install the [LiveKit CLI](https://docs.livekit.io/intro/basics/cli/), Node.js 24 and pnpm 9.15.9. The commands below use the `--user-auth` option available in CLI 2.20.2. The worker image includes Python 3.14 and uv.
+Install the [LiveKit CLI](https://docs.livekit.io/intro/basics/cli/), Node.js 26 and pnpm 9.15.9. The commands below use the `--user-auth` option available in CLI 2.20.2. The worker image includes Python 3.14 and uv.
 
 ```sh
 git clone https://github.com/livekit-examples/realtime-vision-agent.git

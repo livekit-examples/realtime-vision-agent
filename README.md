@@ -24,7 +24,7 @@ Use one LiveKit Cloud project for both parts. The [Cloud guide](docs/livekit-clo
 
 ## Run the worker locally
 
-Use this workflow to edit Python code while LiveKit Cloud handles the room. You need a [LiveKit Cloud project](https://cloud.livekit.io/), the [LiveKit CLI](https://docs.livekit.io/intro/basics/cli/), [uv](https://docs.astral.sh/uv/), Node.js 24, and pnpm 9.15.9. Use a [VLM Run key](https://docs.vlm.run/gateway/realtime) for the full catalog. Caption and Realtime decision require one.
+Use this workflow to edit Python code while LiveKit Cloud handles the room. You need a [LiveKit Cloud project](https://cloud.livekit.io/), the [LiveKit CLI](https://docs.livekit.io/intro/basics/cli/), [uv](https://docs.astral.sh/uv/), Node.js 26, and pnpm 9.15.9. Use a [VLM Run key](https://docs.vlm.run/gateway/realtime) for the full catalog. Caption and Realtime decision require one.
 
 ### 1. Prepare the checkout
 

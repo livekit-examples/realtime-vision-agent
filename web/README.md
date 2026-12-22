@@ -1,6 +1,6 @@
 # Video frontend
 
-The Next.js app serves both the room UI and the [token endpoint](app/api/token/route.ts). Use Node.js 24 and pnpm 9.15.9. Run from this directory.
+The Next.js app serves both the room UI and the [token endpoint](app/api/token/route.ts). Use Node.js 26 and pnpm 9.15.9. Run from this directory.
 
 ```sh
 cp -n .env.example .env.local
