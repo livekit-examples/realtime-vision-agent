@@ -155,7 +155,7 @@ scenarios:
       connection. Ask whether that setting guarantees the same number of results per second.
     agent_expectations: >
       Gives the configured Highlight maximum of 15 FPS. Explains that Highlight
-      can overlap frames on the same connection and that
+      uses one connection and reads one frame at a time, and that
       the selected rate is a target. Does not claim to have measured the caller's camera.
     tags:
       feature: vision

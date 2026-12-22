@@ -83,10 +83,10 @@ class Assistant(Agent):
                 do not establish continuous presence between timestamps.
                 On an active Video models card, the publisher can adjust its Target FPS
                 slider independently. When asked about two models, name which target changes
-                and which model keeps its own setting. Captions and realtime decisions read one frame
-                at a time. Other models can overlap up to four reads on one connection.
-                The configured slider ceilings in FPS are {slider_limits}. A lower gateway limit
-                takes precedence, and realtime decisions also calibrate to the current session.
+                and which model keeps its own setting. Each model reads one frame at a time on its own
+                connection. Raising its target does not open another connection.
+                The configured slider ceilings in FPS are {slider_limits}. The gateway can
+                limit throughput, and realtime decisions calibrate to the current session.
                 Measured FPS can be lower because of source frame
                 rate and inference time. Only describe a rate change if it was confirmed.
                 On the public page, everyone watches the same video and results. Spectators stay

@@ -1,33 +1,35 @@
 """Room-scoped camera subscription, inference workers, and overlays for the web client."""
 
 import asyncio
+import base64
 import io
 import itertools
 import json
 import logging
 import math
-import os
 import sqlite3
 from collections.abc import Callable
-from contextlib import aclosing, suppress
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 import aiohttp
 from livekit import rtc
+from livekit.agents import APIError, APIStatusError, APITimeoutError
 from PIL import Image
 
 from caption_memory import CaptionMemory
 from live_tv import FEEDS, LiveTV
 from vlm import (
+    DEFAULT_FPS,
     MODELS,
-    FrameRequest,
     FrameResult,
     GatewayError,
     Model,
     ModelRate,
     embed_text,
-    predictions,
+    open_model,
+    predict,
 )
 
 logger = logging.getLogger("agent.vision")
@@ -63,16 +65,24 @@ def jpeg(event: rtc.VideoFrameEvent) -> bytes:
     return out.getvalue()
 
 
+@dataclass(frozen=True)
+class Sample:
+    track: rtc.VideoTrack
+    frame_id: int
+    observed_at: str
+    image: str
+
+
 @dataclass
 class ModelRun:
     prompt: str
-    rate: ModelRate = field(default_factory=ModelRate)
-    outstanding: int = 0
+    rate: ModelRate
+    busy: bool = False
     sampled_at: float = -math.inf
     last_decision: dict | None = None
     state: str = "starting"
     error: str = ""
-    frames: asyncio.Queue[FrameRequest] = field(
+    frames: asyncio.Queue[Sample] = field(
         default_factory=lambda: asyncio.Queue(maxsize=1)
     )
     ready: asyncio.Event = field(default_factory=asyncio.Event)
@@ -171,7 +181,7 @@ class CameraVision:
             raise rtc.RpcError(2, "A search is already in progress.")
         async with self.search_lock:
             try:
-                return await embed_text(query, os.getenv("VLMRUN_API_KEY") or "vlmrun")
+                return await embed_text(query)
             except (
                 aiohttp.ClientError,
                 asyncio.TimeoutError,
@@ -356,12 +366,12 @@ class CameraVision:
         previous = run.task if run else None
         if previous:
             previous.cancel()
-        rate = ModelRate(requested=run.rate.requested) if run else ModelRate()
+        rate = ModelRate(model, requested=run.rate.requested if run else DEFAULT_FPS)
         run = self.models[model] = ModelRun(prompt, rate=rate)
         run.task = self.spawn(self.infer(model, run, previous))
         if not self.capture:
             self.capture = self.spawn(self.sample(self.track))
-        # Give fast handshakes time to confirm. Slow or queued models report their actual state.
+        # The plugin opens the connection lazily on the first sampled frame.
         with suppress(asyncio.TimeoutError):
             await asyncio.wait_for(run.ready.wait(), 2)
         return self.status()
@@ -381,8 +391,7 @@ class CameraVision:
                     (model, run)
                     for model, run in self.models.items()
                     if run.state == "active"
-                    and run.outstanding < run.rate.max_inflight
-                    and not run.frames.full()
+                    and not run.busy
                     and now >= run.sampled_at + 1 / run.rate.target
                 ]
                 if not due:
@@ -392,11 +401,16 @@ class CameraVision:
                 )
                 data = await asyncio.to_thread(jpeg, event)
                 frame_id = next(self.sequence)
+                sample = Sample(
+                    track,
+                    frame_id,
+                    observed_at,
+                    "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii"),
+                )
                 dispatched = []
                 for model, run in due:
                     if self.models.get(model) is not run or run.state != "active":
                         continue
-                    result = loop.create_future()
                     # Keep the sampling clock independent of JPEG, socket and overlay
                     # delivery times. Skip missed ticks instead of building a backlog.
                     period = 1 / run.rate.target
@@ -405,11 +419,8 @@ class CameraVision:
                         if now >= run.sampled_at + 2 * period
                         else run.sampled_at + period
                     )
-                    run.outstanding += 1
-                    run.frames.put_nowait(FrameRequest(data, result))
-                    self.spawn(
-                        self.deliver(track, frame_id, model, run, result, observed_at)
-                    )
+                    run.busy = True
+                    run.frames.put_nowait(sample)
                     dispatched.append(model)
                 if dispatched:
                     # One sampled JPEG serves all models due on this source frame.
@@ -439,15 +450,13 @@ class CameraVision:
 
     async def deliver(
         self,
-        track: rtc.VideoTrack,
-        frame_id: int,
         model: Model,
         run: ModelRun,
-        future: asyncio.Future[FrameResult | None],
-        observed_at: str,
+        sample: Sample,
+        result: FrameResult | None,
     ) -> None:
+        track, frame_id = sample.track, sample.frame_id
         try:
-            result = await future
             if self.track is not track or self.models.get(model) is not run:
                 return
             if result is None:
@@ -475,7 +484,7 @@ class CameraVision:
                     await asyncio.to_thread(
                         self.memory.record,
                         room=self.room.name,
-                        observed_at=observed_at,
+                        observed_at=sample.observed_at,
                         track=track.sid,
                         frame=frame_id,
                         model=MODELS[model]["id"],
@@ -495,7 +504,7 @@ class CameraVision:
         except rtc.StreamError:
             logger.debug("Dropped model result during delivery", exc_info=True)
         finally:
-            run.outstanding -= 1
+            run.busy = False
 
     async def emit(
         self,
@@ -531,24 +540,26 @@ class CameraVision:
             await self.emit(model, "starting")
             if previous:
                 await asyncio.gather(previous, return_exceptions=True)
-            key = os.environ.get("VLMRUN_API_KEY") or "vlmrun"
-            async with aclosing(
-                predictions(model, run.prompt, key, run.frames, run.rate)
-            ) as events:
-                async for state in events:
-                    run.state = state
-                    run.last_decision = None
-                    run.ready.set()
-                    await self.emit(model, state)
+            async with open_model(model) as client:
+                run.state = "active"
+                run.ready.set()
+                await self.emit(model, run.state)
+                while True:
+                    sample = await asyncio.wait_for(run.frames.get(), timeout=30)
+                    result = await predict(client, model, run.prompt, sample.image)
+                    # Finish any caption write before a public turn clears its memory.
+                    self.spawn(self.deliver(model, run, sample, result))
         except Exception as exc:
             if self.models.get(model) is not run:
                 return
             if isinstance(exc, GatewayError):
                 run.error = str(exc)
-            elif isinstance(exc, aiohttp.WSServerHandshakeError):
-                run.error = f"VLM Run refused the connection (HTTP {exc.status})."
-            elif isinstance(exc, asyncio.TimeoutError):
+            elif isinstance(exc, APIStatusError):
+                run.error = f"VLM Run refused the request (HTTP {exc.status_code})."
+            elif isinstance(exc, (asyncio.TimeoutError, APITimeoutError)):
                 run.error = "Timed out waiting for the camera or VLM Run."
+            elif isinstance(exc, APIError):
+                run.error = "VLM Run could not start or continue this model."
             else:
                 run.error = (
                     "Video inference was interrupted. Ask to enable the model again."
@@ -560,8 +571,6 @@ class CameraVision:
             with suppress(rtc.StreamError):
                 await self.emit(model, "error", error=run.error)
         finally:
-            # Cancellation can also arrive between requests, during rate limiting.
-            if not run.frames.empty():
-                run.frames.get_nowait().finish()
+            run.busy = False
             run.ready.set()
             self.stop_capture_if_idle()

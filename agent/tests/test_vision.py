@@ -1,4 +1,4 @@
-"""Exercise the room protocol against a local VLM Run WebSocket fixture."""
+"""Drive the installed LiveKit VLM Run plugin against a local gateway."""
 
 import asyncio
 import base64
@@ -22,7 +22,7 @@ from PIL import Image
 from agent import set_video_model
 from caption_memory import CaptionMemory
 from vision import CAMERA, EMBED_RPC, FRAME_TOPIC, MODELS_ATTRIBUTE, TOPIC, CameraVision
-from vlm import MODELS, ModelRate, session_request
+from vlm import MODELS, ModelRate
 
 
 class CameraStream:
@@ -48,10 +48,12 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
         self.received = asyncio.Queue()
         self.previews = asyncio.Queue()
         self.gates = {}
-        self.negotiated = {}
+        self.max_fps = 20
+        self.decisions = []
         self.manual = {}
         self.dropped = set()
         self.provisioning_errors = 0
+        self.expire_next_read = False
         self.probability = 0.0
         self.packets = asyncio.Queue()
         self.closed = asyncio.Queue()
@@ -65,23 +67,22 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
             self.queries.append(await request.json())
             return web.json_response({"data": [{"embedding": self.vector}]})
 
-        app.router.add_post("/embeddings", embed)
-        app.router.add_get("/ws", self.gateway)
-        app.router.add_get("/ws/systemone", self.gateway)
+        async def decide(request):
+            self.assertEqual(request.headers["Authorization"], "Bearer test-key")
+            self.assertEqual(request.headers["X-VLMRun-Client"], "livekit-agents/1.9.7")
+            self.decisions.append(await request.json())
+            return web.json_response(
+                {"answers": {"check": {"type": "noul", "noul": self.probability}}}
+            )
+
+        app.router.add_post("/openai/embeddings", embed)
+        app.router.add_post("/typesafe/v1/systemone", decide)
+        app.router.add_get("/v1/ws", self.gateway)
         server = TestServer(app)
         await server.start_server()
         self.addAsyncCleanup(server.close)
         patches.enter_context(
-            patch("vlm.EMBEDDINGS_URL", str(server.make_url("/embeddings")))
-        )
-        patches.enter_context(
-            patch("vlm.GATEWAY", str(server.make_url("/ws").with_scheme("ws")))
-        )
-        patches.enter_context(
-            patch(
-                "vlm.DECISIONS_GATEWAY",
-                str(server.make_url("/ws/systemone").with_scheme("ws")),
-            )
+            patch("vlm.GATEWAY", str(server.make_url("/")).rstrip("/"))
         )
         self.stream = CameraStream()
         self.reader = patches.enter_context(
@@ -129,20 +130,13 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
         create = await ws.receive_json()
         self.creates.append(create)
         model = create["model"]
-        decision = model == MODELS["decision"]["id"]
-        self.assertEqual(request.path, "/ws/systemone" if decision else "/ws")
-        if decision:
-            self.assertNotIn("version", create)
-        else:
-            self.assertEqual(create["version"], "v1alpha")
-        self.assertNotIn("input", create)
+        self.assertEqual(request.headers["X-VLMRun-Client"], "livekit-agents/1.9.7")
+        self.assertEqual(create["type"], "session.create")
+        self.assertEqual(create["version"], "v1alpha")
         if model == MODELS["caption"]["id"]:
             self.assertEqual(model, "google/gemma4-e2b-it")
-            self.assertIs(create["audio"], False)
-            self.assertEqual(create["max_inflight"], 1)
+            self.assertEqual(create["max_tokens"], 48)
             self.assertTrue(create["prompt"])
-        else:
-            self.assertNotIn("audio", create)
         if self.provisioning_errors:
             self.provisioning_errors -= 1
             await ws.send_json(
@@ -156,13 +150,14 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
             return ws
         if model == MODELS["caption"]["id"] and model not in self.manual:
             await ws.send_json({"type": "error", "message": "Account key required"})
+            await ws.close(code=1008)
             return ws
         await ws.send_json({"type": "session.queued", "position": 1})
         await ws.send_json(
             {
                 "type": "session.created",
-                **({} if decision else {"max_fps": 20}),
-                "max_inflight": self.negotiated.get(model, 1),
+                "max_fps": self.max_fps,
+                "max_inflight": 1,
                 "max_frame_bytes": 2097152,
             }
         )
@@ -175,6 +170,10 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(msg.type, WSMsgType.BINARY)
                 number += 1
                 await self.received.put((model, msg.data))
+                if self.expire_next_read:
+                    self.expire_next_read = False
+                    await ws.close(code=1000, message=b"expired")
+                    break
                 if model in self.manual:
                     self.manual[model] = ws
                     continue
@@ -191,17 +190,6 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
                             "content": {
                                 "object": "img.embed.vector",
                                 "embedding": self.vector,
-                            },
-                        }
-                    )
-                    continue
-                if decision:
-                    await ws.send_json(
-                        {
-                            "type": "decision",
-                            "frame": 1,
-                            "answers": {
-                                "check": {"type": "noul", "noul": self.probability}
                             },
                         }
                     )
@@ -302,7 +290,7 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
             .get("state")
             for call in self.attributes.await_args_list
         ]
-        for state in ("starting", "queued", "active"):
+        for state in ("starting", "active"):
             self.assertIn(state, states)
         self.reader.assert_called_once_with(self.camera.track, capacity=1)
         self.frame()
@@ -313,8 +301,8 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
             with Image.open(io.BytesIO(next(iter(images.values())))) as image:
                 self.assertEqual((image.format, image.size), ("JPEG", (40, 80)))
             self.assertCountEqual(
-                self.creates,
-                [session_request("objects", ""), session_request("highlight", "cup")],
+                [(c["model"], c.get("prompt")) for c in self.creates],
+                [("roboflow/rfdetr-large", None), ("facebook/sam3.1", "cup")],
             )
             jpeg, manifest = await self.previews.get()
             self.assertEqual(jpeg, next(iter(images.values())))
@@ -413,66 +401,68 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await result_packet())["model"], "objects")
             await asyncio.sleep(0.03)
             # A drop explicitly completes this model on the second sampled JPEG.
-            self.assertFalse(self.vision.models["body"].outstanding)
+            self.assertFalse(self.vision.models["body"].busy)
 
-    async def test_pipeline_binds_reordered_replies_and_drops_to_their_sample(self):
+    async def test_busy_model_skips_stale_frames_and_recovers_after_drops(self):
         name = MODELS["highlight"]["id"]
-        self.negotiated[name] = 3
         self.manual[name] = None
         await self.vision.configure("highlight", True, "ball")
         run = self.vision.models["highlight"]
-        run.rate.requested = run.rate.maximum
-        ids = []
         async with ceil_timeout(4):
-            self.assertEqual(self.creates[-1]["max_inflight"], 4)
-            for red in (10, 80, 130):
-                self.frame(red)
-                _, attrs = await self.previews.get()
-                ids.append(int(attrs["frame"]))
-                await self.received.get()
-                await asyncio.sleep(1 / run.rate.target)
-            self.frame(160)
-            await asyncio.sleep(0.06)
-            self.assertTrue(self.received.empty())
+            self.frame(10)
+            jpeg, manifest = await self.previews.get()
+            self.assertEqual(await self.received.get(), (name, jpeg))
             socket = self.manual[name]
-            for number in (3, 1, 2):
-                if number == 2:
-                    await socket.send_json({"type": "frame.dropped", "frame": number})
-                else:
-                    await socket.send_json(
-                        {
-                            "type": "realtime.delta.v1alpha",
-                            "item_id": 4 - number,
-                            "frame_id": number - 1,
-                            "content": {
-                                "object": "img.segment.masks",
-                                "number": number,
-                            },
-                        }
-                    )
-            for number in (3, 1, 2):
-                packet = await self.packets.get()
-                while not packet.get("frame"):
-                    packet = await self.packets.get()
-                self.assertEqual(packet["frame"], ids[number - 1])
-                if number == 2:
-                    self.assertTrue(packet["dropped"])
-                else:
-                    self.assertEqual(packet["result"]["number"], number)
-            self.frame(210)
-            await self.received.get()
+            await asyncio.sleep(0.14)
+            self.frame(80)
+            await asyncio.sleep(0.05)
+            self.assertTrue(self.previews.empty())
+            self.assertTrue(self.received.empty())
+            for response in [
+                {"type": "frame.dropped", "frame": 1, "reason": "rate"},
+                {"type": "error", "frame": 2, "message": "Invalid JPEG"},
+            ]:
+                await socket.send_json(response)
+                while not (packet := await self.packets.get()).get("frame"):
+                    pass
+                self.assertTrue(packet["dropped"])
+                self.assertEqual(packet["frame"], int(manifest["frame"]))
+                await asyncio.sleep(0.14)
+                self.frame(130)
+                jpeg, manifest = await self.previews.get()
+                self.assertEqual(await self.received.get(), (name, jpeg))
             await socket.send_json(
-                {"type": "error", "frame": 4, "message": "Invalid JPEG"}
+                {
+                    "type": "realtime.delta.v1alpha",
+                    "frame_id": 2,
+                    "content": {"object": "img.segment.masks", "items": []},
+                }
             )
-            self.assertTrue((await self.packets.get())["dropped"])
+            packet = await self.packets.get()
+            self.assertEqual(packet["frame"], int(manifest["frame"]))
+            self.assertEqual(packet["result"]["object"], "img.segment.masks")
             self.assertEqual(self.vision.status()["models"]["highlight"], "active")
-            await asyncio.sleep(1 / run.rate.target)
+            await asyncio.sleep(0.14)
             self.frame(220)
             await self.received.get()
-            # Stopping with unread frames completes outstanding futures and closes the socket.
             await self.vision.configure("highlight", False, "")
-            await self.closed.get()
-            self.assertEqual(run.outstanding, 0)
+            self.assertEqual(await self.closed.get(), name)
+            self.assertFalse(run.busy)
+            self.assertEqual(len(self.creates), 1)
+
+    async def test_plugin_observes_gateway_fps_on_one_connection(self):
+        self.max_fps = 3
+        await self.vision.configure("objects", True, "")
+        async with ceil_timeout(4):
+            self.frame()
+            await self.received.get()
+            start = asyncio.get_running_loop().time()
+            while not (await self.packets.get()).get("frame"):
+                pass
+            await asyncio.sleep(0.14)
+            self.frame()
+            await self.received.get()
+            self.assertGreaterEqual(asyncio.get_running_loop().time() - start, 0.30)
             self.assertEqual(len(self.creates), 1)
 
     async def test_live_fps_is_per_model_and_preserves_socket_and_prompt(self):
@@ -489,7 +479,7 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
                 )
             )
 
-        for value in [0, -1, 21, True, "3", 1.5]:
+        for value in [0, -1, 26, True, "3", 1.5]:
             with self.assertRaises(rtc.RpcError):
                 await change("objects", value)
         for caller, track in [("spectator", "cam"), ("caller", "old")]:
@@ -507,7 +497,7 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
             (status["objects"]["fps"], status["highlight"]["fps"]), (16, 1)
         )
         self.assertEqual(status["highlight"]["prompt"], "cup")
-        self.assertEqual(len(self.creates), 2)
+        self.assertFalse(self.creates)
         end = asyncio.get_running_loop().time() + 1.25
         while asyncio.get_running_loop().time() < end:
             self.frame()
@@ -515,6 +505,7 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
         models = []
         while not self.received.empty():
             models.append(self.received.get_nowait()[0])
+        self.assertEqual(len(self.creates), 2)
         self.assertGreaterEqual(models.count(MODELS["objects"]["id"]), 14)
         self.assertEqual(models.count(MODELS["highlight"]["id"]), 2)
         await self.vision.configure("highlight", False, "")
@@ -522,28 +513,18 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
             await change("highlight", 2)
         self.assertNotIn("highlight", self.vision.models)
 
-    def test_negotiated_limits_and_decision_rate_estimate(self):
-        rate = ModelRate(requested=18)
-        rate.open("objects", 5)
-        self.assertEqual((rate.target, rate.maximum, rate.source), (5, 5, "gateway"))
-        rate.open("objects", None)
-        self.assertEqual((rate.target, rate.maximum, rate.source), (18, 25, "catalog"))
-        rate.open("decision", None)
+    def test_decision_rate_estimate(self):
+        rate = ModelRate("decision", requested=18)
         self.assertEqual((rate.target, rate.maximum, rate.source), (5, 5, "estimating"))
         for ms in (120, 125, 1000, 80):
             self.assertFalse(rate.observe(ms))
         self.assertTrue(rate.observe(125))
         self.assertEqual((rate.target, rate.maximum, rate.source), (5, 5, "measured"))
         self.assertFalse(rate.observe(400))
-        rate.open("decision", None)
+        rate = ModelRate("decision")
         for _ in range(5):
             rate.observe(1500)
         self.assertEqual((rate.target, rate.maximum), (0.6, 0.6))
-        rate.open("decision", 4)
-        self.assertEqual(rate.target, 4)
-        for _ in range(5):
-            rate.observe(100)
-        self.assertEqual((rate.target, rate.maximum), (4, 4))
 
     def test_slider_maxima_for_all_models(self):
         expected = {
@@ -558,13 +539,10 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
             "decision": 5,
         }
         self.assertEqual(set(MODELS), set(expected))
-        rate = ModelRate(requested=60)
         for model, maximum in expected.items():
-            for session_max in (None, 60, 3):
-                with self.subTest(model=model, session_max=session_max):
-                    rate.open(model, session_max)
-                    limit = min(maximum, session_max or maximum)
-                    self.assertEqual((rate.target, rate.maximum), (limit, limit))
+            with self.subTest(model=model):
+                rate = ModelRate(model, requested=60)
+                self.assertEqual((rate.target, rate.maximum), (maximum, maximum))
 
     async def test_frame_and_text_embeddings_share_model_and_format(self):
         methods = dict(
@@ -612,10 +590,7 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
                 }
             ],
         )
-        self.assertEqual(
-            self.creates[-1]["method_params"],
-            {"dimensions": 768, "encoding_format": "base64"},
-        )
+        self.assertEqual(self.creates[-1]["model"], "google/embeddinggemma-2")
         self.assertNotIn("prompt", self.creates[-1])
 
     async def test_decision_prompt_update_and_frame_alignment(self):
@@ -627,20 +602,33 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
                 self.probability = probability
                 await self.vision.configure("decision", True, question)
                 self.assertNotIn("last_decision", self.vision.status())
+                self.frame(200 if probability else 30)
+                jpeg, manifest = await self.previews.get()
+                while not (packet := await self.packets.get()).get("frame"):
+                    pass
+                request = self.decisions[-1]
+                self.assertEqual(request["model"], MODELS["decision"]["id"])
                 self.assertEqual(
-                    self.creates[-1]["questions"],
-                    {
-                        "check": {"type": "noul", "instructions": question},
-                    },
+                    request["questions"],
+                    {"check": {"type": "noul", "instructions": question}},
                 )
                 self.assertEqual(
-                    (self.creates[-1]["stride"], self.creates[-1]["window"]), (1, 1)
+                    request["state"],
+                    "Answer the question using the current video frame.",
                 )
-                self.frame()
-                _, manifest = await self.previews.get()
-                packet = await self.packets.get()
-                while packet["result"] is None:
-                    packet = await self.packets.get()
+                self.assertEqual(
+                    request["content"],
+                    [
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": "data:image/jpeg;base64,"
+                                + base64.b64encode(jpeg).decode(),
+                                "detail": "low",
+                            },
+                        }
+                    ],
+                )
                 self.assertEqual(packet["frame"], int(manifest["frame"]))
                 self.assertEqual(
                     packet["result"],
@@ -660,16 +648,49 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
         self.provisioning_errors = 1
         await self.vision.configure("objects", True, "")
         async with ceil_timeout(4):
-            while self.vision.status()["models"]["objects"] != "active":
-                await asyncio.sleep(0.01)
+            self.frame()
+            await self.received.get()
         self.assertEqual(len(self.creates), 2)
         self.assertEqual(self.creates[0], self.creates[1])
 
-    async def test_decision_requires_key(self):
+    async def test_expired_session_retries_same_sample_then_reuses_new_connection(self):
+        self.expire_next_read = True
+        await self.vision.configure("objects", True, "")
+        async with ceil_timeout(4):
+            for red, sends in [(10, 2), (200, 1)]:
+                self.frame(red)
+                jpeg, manifest = await self.previews.get()
+                for _ in range(sends):
+                    self.assertEqual(
+                        await self.received.get(), (MODELS["objects"]["id"], jpeg)
+                    )
+                while not (packet := await self.packets.get()).get("frame"):
+                    pass
+                self.assertEqual(packet["frame"], int(manifest["frame"]))
+                self.assertEqual(packet["result"]["object"], "img.detect.bboxes")
+                await asyncio.sleep(0.14)
+        self.assertEqual(len(self.creates), 2)
+        self.assertTrue(self.previews.empty())
+        self.assertTrue(self.packets.empty())
+
+    async def test_invalid_decision_is_not_reported_as_a_no(self):
+        self.probability = 1.2
+        await self.vision.configure("decision", True, "Is there a car?")
+        self.frame()
+        async with ceil_timeout(3):
+            while (packet := await self.packets.get()).get("state") != "error":
+                pass
+        self.assertIn("invalid yes/no probability", packet["error"])
+        self.assertNotIn("last_decision", self.vision.status())
+        self.assertEqual(len(self.decisions), 1)
+
+    async def test_caption_and_decision_require_key(self):
         with patch.dict(os.environ, {"VLMRUN_API_KEY": ""}):
-            status = await self.vision.configure("decision", True, "")
-        self.assertIn("VLMRUN_API_KEY", status["models"]["decision"])
+            for model in ("decision", "caption"):
+                status = await self.vision.configure(model, True, "")
+                self.assertIn("VLMRUN_API_KEY", status["models"][model])
         self.assertFalse(self.creates)
+        self.assertFalse(self.decisions)
 
     async def test_camera_required_and_refused_model_can_be_disabled(self):
         self.camera.muted = True
@@ -679,8 +700,12 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.creates)
         self.camera.muted = False
         self.vision.refresh_camera()
-        status = await self.vision.configure("caption", True, "")
-        self.assertEqual(status["models"]["caption"], "Account key required")
+        await self.vision.configure("caption", True, "")
+        self.frame()
+        async with ceil_timeout(4):
+            while (packet := await self.packets.get()).get("state") != "error":
+                pass
+        self.assertIn("VLM Run", packet["error"])
         snapshot = json.loads(self.attributes.await_args.args[0][MODELS_ATTRIBUTE])
         self.assertEqual(snapshot["models"]["caption"]["state"], "error")
         self.assertIsNone(self.vision.capture)
@@ -697,15 +722,18 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status["inputs"]["highlight"], expected)
         snapshot = json.loads(self.attributes.await_args.args[0][MODELS_ATTRIBUTE])
         self.assertEqual(snapshot["models"]["highlight"]["prompt"], expected)
+        self.frame()
+        await asyncio.wait_for(self.received.get(), 3)
         self.assertEqual(len(self.creates), 1)
-        self.assertEqual(self.creates[0]["method_params"]["prompt"], expected)
+        self.assertEqual(self.creates[0]["prompt"], expected)
 
         await set_video_model(
             ctx, "highlight", True, highlight_targets=["black and white dogs", "buses"]
         )
-        self.assertEqual(
-            self.creates[-1]["method_params"]["prompt"], "black and white dogs, buses"
-        )
+        self.frame()
+        await asyncio.wait_for(self.received.get(), 3)
+        self.assertEqual(len(self.creates), 2)
+        self.assertEqual(self.creates[-1]["prompt"], "black and white dogs, buses")
 
     async def test_only_highlight_formats_spoken_lists(self):
         ctx = SimpleNamespace(userdata=SimpleNamespace(configure=AsyncMock()))
@@ -821,6 +849,8 @@ class TestVideoModels(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshot["track"], "screen")
         self.assertEqual(snapshot["models"]["objects"]["state"], "active")
 
+        self.frame()
+        await asyncio.wait_for(self.received.get(), 3)
         caller.track_publications["cam"] = self.camera
         vision.refresh_camera()
         await asyncio.wait_for(self.closed.get(), timeout=3)

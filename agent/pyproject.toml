@@ -13,7 +13,7 @@ dependencies = [
     "av>=17,<20",
     "numpy>=1.26",
     "pillow>=11.3",
-    "livekit-agents~=1.8",
+    "livekit-agents[vlmrun]==1.9.7",
     "livekit-plugins-ai-coustics~=0.3",
     "python-dotenv",
     "requests>=2.32,<3",
