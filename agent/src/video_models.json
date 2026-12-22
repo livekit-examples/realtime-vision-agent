@@ -1,0 +1,20 @@
+{
+  "decision": {
+    "label": "Realtime decision", "id": "google/diffusiongemma-26b-a4b-it", "maxFps": 5,
+    "input": {"label": "Yes/no question", "default": "Is a person visible?"}
+  },
+  "highlight": {
+    "label": "Highlight", "id": "facebook/sam3.1", "maxFps": 15, "method": "segment",
+    "input": {"label": "Objects to highlight", "placeholder": "e.g. cars, street signs", "required": true}
+  },
+  "caption": {
+    "label": "Caption", "id": "google/gemma4-e2b-it", "maxFps": 10,
+    "input": {"label": "Caption prompt", "default": "Describe the scene in one short sentence."}
+  },
+  "embedding": {"label": "Embedding Gemma 2", "id": "google/embeddinggemma-2", "maxFps": 10},
+  "objects": {"label": "Object Detection", "id": "roboflow/rfdetr-large", "maxFps": 25, "method": "detect"},
+  "segments": {"label": "Object Mask", "id": "roboflow/rfdetr-seg-large", "maxFps": 25, "method": "segment"},
+  "body": {"label": "Body Pose", "id": "usyd-community/vitpose-plus-large", "maxFps": 15, "method": "pose"},
+  "hands": {"label": "Hand Pose", "id": "geopavlakos/hamer", "maxFps": 15, "method": "pose"},
+  "text": {"label": "Text Recognition", "id": "paddleocr/pp-ocrv6", "maxFps": 19, "method": "ocr"}
+}

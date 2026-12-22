@@ -1,0 +1,8 @@
+# Only application code and locked dependencies belong in the image.
+**
+!pyproject.toml
+!uv.lock
+!src/
+src/*
+!src/*.py
+!src/video_models.json
