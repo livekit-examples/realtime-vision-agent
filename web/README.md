@@ -11,14 +11,14 @@ Set the required values below, then run `pnpm dev` and open [localhost:3000](htt
 
 ## Server environment
 
-| Variable | When to set it |
-| --- | --- |
-| `LIVEKIT_URL` | Required. The WebSocket URL for the worker's project. |
-| `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | Required. The Next.js server signs viewer tokens for this project. Keep both out of browser code. |
-| `AGENT_DEPLOYMENT` | Empty for the deployed production worker. Use `dev` for `lk agent dev --deployment dev`. |
-| `VISION_ROOM_NAME` | Optional. Use a unique name to isolate a demo. Otherwise the room is shared by environment and deployment. |
-| `VISION_ADMIN_LINK_SHA256` | Optional. Enables private, unlimited admin turns. |
-| `LIVEKIT_TOKEN_AUTH` | Leave empty locally. The production token endpoint is disabled by default. |
+| Variable                                | When to set it                                                                                             |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `LIVEKIT_URL`                           | Required. The WebSocket URL for the worker's project.                                                      |
+| `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | Required. The Next.js server signs viewer tokens for this project. Keep both out of browser code.          |
+| `AGENT_DEPLOYMENT`                      | Empty for the deployed production worker. Use `dev` for `lk agent dev --deployment dev`.                   |
+| `VISION_ROOM_NAME`                      | Optional. Use a unique name to isolate a demo. Otherwise the room is shared by environment and deployment. |
+| `VISION_ADMIN_LINK_SHA256`              | Optional. Enables private, unlimited admin turns.                                                          |
+| `LIVEKIT_TOKEN_AUTH`                    | Leave empty locally. The production token endpoint is disabled by default.                                 |
 
 Restart the server after environment changes. Never set `NEXT_PUBLIC_` prefixes on credentials. `VLMRUN_API_KEY` belongs on the Python worker only.
 
